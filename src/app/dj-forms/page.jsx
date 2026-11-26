@@ -5,8 +5,9 @@ import axios from 'axios';
 import { useSelector, useDispatch } from 'react-redux';
 import { useRouter } from 'next/navigation';
 import { showMessage, showError, clearMessage, clearError } from '@/utils/showAlert';
+import { loadme } from '@/redux/action/user';
 
-const cloudName = "ddlwhkn3b";
+const cloudName = "dclbdddu7";
 const cloudinaryApi = `https://api.cloudinary.com/v1_1/${cloudName}/image/upload`;
 
 const uploadSignatureToCloudinary = async (blob) => {
@@ -38,11 +39,14 @@ const DJFormsPage = () => {
     const lastPointRef = useRef(null);
 
     useEffect(() => {
+        // isAuth stays null until load-me finishes. Redirecting before that
+        // sent the DJ to /login, and the login page then opened the dashboard.
+        if (isAuth === null) return;
         if (!isAuth || !user) {
             router.push('/login');
         } else if (!user.isDJ) {
             router.push('/dashboard');
-        } else if (user.contractAgreement) {
+        } else if (user.contractAgreement || (user.volunteerForm && user.executiveLegalForm)) {
             router.push('/dashboard');
         }
     }, [isAuth, user, router]);
@@ -77,7 +81,6 @@ const DJFormsPage = () => {
         e.preventDefault();
         isDrawingRef.current = true;
         lastPointRef.current = getPoint(e);
-        setHasDrawn(true);
     }, [getPoint]);
 
     const draw = useCallback((e) => {
@@ -91,6 +94,7 @@ const DJFormsPage = () => {
         ctx.lineTo(currentPoint.x, currentPoint.y);
         ctx.stroke();
         lastPointRef.current = currentPoint;
+        setHasDrawn(true);
     }, [getPoint]);
 
     const stopDrawing = useCallback((e) => {
@@ -143,7 +147,10 @@ const DJFormsPage = () => {
             });
 
             setShowSuccessPopup(true);
-            setTimeout(() => {
+            setTimeout(async () => {
+                // Dashboard refuses entry until the loaded account shows the
+                // submitted form. Refresh used to be the only way that updated.
+                await dispatch(loadme());
                 router.push('/dashboard');
             }, 3000);
         } catch (error) {
@@ -576,19 +583,19 @@ const DJFormsPage = () => {
                             <button
                                 type="button"
                                 onClick={handleSubmit}
-                                disabled={loading}
+                                disabled={loading || !contractorName.trim() || !hasDrawn}
                                 style={{
                                     padding: '14px 56px',
                                     fontSize: '16px',
                                     fontWeight: '700',
                                     fontFamily: "'Inter', sans-serif",
                                     color: '#ffffff',
-                                    background: loading
+                                    background: (loading || !contractorName.trim() || !hasDrawn)
                                         ? '#94a3b8'
                                         : 'linear-gradient(135deg, #4338ca, #6366f1)',
                                     border: 'none',
                                     borderRadius: '12px',
-                                    cursor: loading ? 'not-allowed' : 'pointer',
+                                    cursor: (loading || !contractorName.trim() || !hasDrawn) ? 'not-allowed' : 'pointer',
                                     transition: 'all 0.3s ease',
                                     boxShadow: loading
                                         ? 'none'

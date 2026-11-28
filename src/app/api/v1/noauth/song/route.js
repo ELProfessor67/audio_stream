@@ -8,16 +8,38 @@ import mongoose from "mongoose";
 import axios from "axios";
 import { isAbsoluteUrl, resolveMedia } from "@/utils/mediaUrl";
 import { findStationOwner } from "@/utils/stationOwner";
+import { claimFromSiblings } from "@/utils/playlistFolders";
 
 const DEFAULT_COVER = "/upload/cover/default.jpg";
 
-// Attaches a song to a playlist without creating duplicate entries.
-async function attachToPlaylist(playlistId, songId) {
+// Attaches a song to a DJ playlist, and to one album folder inside it.
+// A track stays in playlist.songs either way — that flat list is what Go Live
+// and Auto DJ read — and belongs to at most one folder.
+async function attachToPlaylist(playlistId, songId, folderId) {
     if (!playlistId || !mongoose.Types.ObjectId.isValid(playlistId)) return;
     const playlist = await playlistModel.findById(playlistId);
     if (!playlist) return;
-    if (playlist.songs.some((id) => String(id) === String(songId))) return;
-    playlist.songs.push(songId);
+
+    if (!playlist.songs.some((id) => String(id) === String(songId))) {
+        playlist.songs.push(songId);
+    }
+
+    if (folderId && mongoose.Types.ObjectId.isValid(folderId)) {
+        let folder = playlist.folders.id(folderId);
+        if (!folder) {
+            playlist.folders.push({
+                _id: new mongoose.Types.ObjectId(folderId),
+                name: "Album",
+                songs: [],
+            });
+            folder = playlist.folders.id(folderId) || playlist.folders[playlist.folders.length - 1];
+        }
+        claimFromSiblings(playlist, [String(songId)], folder._id);
+        if (!folder.songs.some((id) => String(id) === String(songId))) {
+            folder.songs.push(songId);
+        }
+    }
+
     await playlist.save();
 }
 
@@ -41,7 +63,8 @@ export const POST = connectDB(async function (req) {
             coverEx,
             duration,
             album,
-            playlistId,   // optional: add song to this playlist _id after creation
+            playlistId,   // DJ playlist this track belongs to
+            folderId,     // album folder inside that playlist
         } = await req.json();
 
         // ── Validate required fields ──────────────────────────────────────────
@@ -115,7 +138,7 @@ export const POST = connectDB(async function (req) {
             if (album !== undefined) existing.album = album;
             await existing.save();
 
-            await attachToPlaylist(playlistId, existing._id);
+            await attachToPlaylist(playlistId, existing._id, folderId);
 
             const updated = JSON.parse(JSON.stringify(existing));
             updated.cover = resolveMedia(updated.cover);
@@ -140,7 +163,7 @@ export const POST = connectDB(async function (req) {
         });
         await songDoc.save();
 
-        await attachToPlaylist(playlistId, songDoc._id);
+        await attachToPlaylist(playlistId, songDoc._id, folderId);
 
         // ── Build response with full URLs ─────────────────────────────────────
         const song = JSON.parse(JSON.stringify(songDoc));
@@ -173,7 +196,10 @@ export const DELETE = connectDB(async function (req) {
             return NextResponse.json({ success: true, message: "Song already removed" });
         }
 
-        await playlistModel.updateMany({ songs: song._id }, { $pull: { songs: song._id } });
+        await playlistModel.updateMany(
+            { $or: [{ songs: song._id }, { "folders.songs": song._id }] },
+            { $pull: { songs: song._id, "folders.$[].songs": song._id } }
+        );
         await autoDJListModel.updateMany(
             { "songs.data": song._id },
             { $pull: { songs: { data: song._id } } }

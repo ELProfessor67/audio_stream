@@ -13,8 +13,9 @@ const DEFAULT_COVER = "/upload/cover/default.jpg";
 
 // POST /api/v1/noauth/playlist
 // No auth required. Creates a playlist with a custom _id, or updates it if it
-// already exists, so re-approving an album on HGC Radio stays idempotent.
-// The playlist is created under the isOwner (isDJ: false) user's account.
+// already exists. HGC Radio uses this for a DJ's library (id = artist user id,
+// title = DJ name). Albums are folders inside that playlist, not playlists of
+// their own. The playlist is created under the station admin account.
 //
 // Body:
 // {
@@ -152,8 +153,48 @@ export const GET = connectDB(async function (req) {
         playlist = JSON.parse(JSON.stringify(playlist));
         playlist.cover = resolveMedia(playlist.cover);
         playlist.songs = playlist.songs.map(withResolvedMedia);
+        playlist.folders = (playlist.folders || []).map((folder) => ({
+            ...folder,
+            cover: resolveMedia(folder.cover || playlist.cover),
+            songs: (folder.songs || []).map((song) => String(song?._id || song)),
+        }));
 
         return NextResponse.json({ success: true, playlist });
+    } catch (err) {
+        return NextResponse.json({ success: false, message: err.message }, { status: 500 });
+    }
+});
+
+// DELETE /api/v1/noauth/playlist?id=<playlistId>
+// Removes a playlist document only. Songs stay, because an album that used to
+// be its own playlist is now a folder on the DJ's playlist and those tracks
+// still have to play.
+// A playlist that already holds album folders is the DJ's library — refuse to
+// delete it so a bad id cannot wipe every album under that DJ.
+export const DELETE = connectDB(async function (req) {
+    try {
+        const params = new URLSearchParams(req.url.split("?")[1]);
+        const id = params.get("id") || params.get("_id");
+
+        if (!id) return NextResponse.json({ success: false, message: "id query param is required" }, { status: 400 });
+        if (!mongoose.Types.ObjectId.isValid(id)) {
+            return NextResponse.json({ success: true, message: "Playlist already removed" });
+        }
+
+        const playlist = await playlistModel.findById(id);
+        if (!playlist) {
+            return NextResponse.json({ success: true, message: "Playlist already removed" });
+        }
+
+        if (Array.isArray(playlist.folders) && playlist.folders.length > 0) {
+            return NextResponse.json({
+                success: false,
+                message: "This playlist holds albums and was not removed",
+            }, { status: 409 });
+        }
+
+        await playlistModel.findByIdAndDelete(playlist._id);
+        return NextResponse.json({ success: true, message: "Playlist removed" });
     } catch (err) {
         return NextResponse.json({ success: false, message: err.message }, { status: 500 });
     }
